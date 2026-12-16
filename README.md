@@ -1,4 +1,4 @@
-# CHAIWALA Phase 6 — Flask + MySQL
+# CHAIWALA — Flask + MySQL
 
 Requires Python, Node.js and MySQL 8. Create a database and dedicated user in MySQL Workbench as a database administrator:
 
