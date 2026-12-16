@@ -1,0 +1,23 @@
+# Replace with your actual domain; Caddy manages HTTPS.
+chaiwala.example.com {
+    root * /srv/chaiwala/dist
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy strict-origin-when-cross-origin
+        Strict-Transport-Security "max-age=31536000"
+        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+    }
+    handle /api/* {
+        request_body {
+            max_size 32MB
+        }
+        reverse_proxy 127.0.0.1:5000
+    }
+    handle {
+        @uncached path / /index.html /sw.js /manifest.webmanifest /offline.html /offline.css
+        header @uncached Cache-Control "no-cache"
+        try_files {path} /index.html
+        file_server
+    }
+}

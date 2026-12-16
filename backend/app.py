@@ -1,0 +1,165 @@
+import mysql.connector
+from mysql.connector import IntegrityError
+from dotenv import load_dotenv
+import os, secrets, time, re, hashlib, getpass
+from datetime import timedelta
+from mysql.connector.pooling import MySQLConnectionPool
+from threading import Lock
+from pathlib import Path
+from flask import Flask, request, jsonify, g, session
+from werkzeug.security import generate_password_hash, check_password_hash
+app=Flask(__name__)
+DUMMY_HASH=generate_password_hash(secrets.token_hex(32))
+root=Path(__file__).parent
+load_dotenv(root/'.env')
+key=root/'.secret'
+production=os.getenv('APP_ENV')=='production'
+if production and (len(os.getenv('SECRET_KEY',''))<32 or not os.getenv('APP_ORIGIN','').startswith('https://')): raise RuntimeError('Production requires SECRET_KEY and HTTPS APP_ORIGIN')
+if not production and not os.getenv('SECRET_KEY') and not key.exists():
+    try:
+        with key.open('x') as f: f.write(secrets.token_hex(32))
+    except FileExistsError: pass
+app.config.update(SECRET_KEY=os.environ.get('SECRET_KEY') or key.read_text(), SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_SECURE=production or os.environ.get('COOKIE_SECURE')=='1', PERMANENT_SESSION_LIFETIME=timedelta(hours=8), SESSION_REFRESH_EACH_REQUEST=False, MAX_FORM_MEMORY_SIZE=65536, MAX_FORM_PARTS=10, MAX_CONTENT_LENGTH=32*1024*1024)
+_pool=None
+_pool_lock=Lock()
+class Database:
+    def __init__(self):
+        global _pool
+        with _pool_lock:
+            if _pool is None: _pool=MySQLConnectionPool(pool_name="chaiwala",pool_size=int(os.getenv("DB_POOL_SIZE","8")),connection_timeout=5,host=os.getenv('MYSQL_HOST','127.0.0.1'),port=int(os.getenv('MYSQL_PORT','3306')),user=os.getenv('MYSQL_USER','chaiwala'),password=os.getenv('MYSQL_PASSWORD',''),database=os.getenv('MYSQL_DATABASE','chaiwala'),charset='utf8mb4')
+        self.conn=_pool.get_connection()
+        self.cursors=[]
+    def execute(self,sql,args=()):
+        cur=self.conn.cursor(dictionary=True,buffered=True); self.cursors.append(cur); cur.execute(sql.replace('?', '%s'),args); return cur
+    def commit(self): self.conn.commit()
+    def close(self):
+        try:
+            for cur in self.cursors: cur.close()
+            self.conn.rollback()
+        finally: self.conn.close()
+def db():
+    if 'db' not in g: g.db=Database()
+    return g.db
+@app.teardown_appcontext
+def close(e):
+    if 'db' in g: g.pop('db').close()
+def init():
+    for sql in (root/'schema.sql').read_text().split(';'):
+        if sql.strip(): db().execute(sql)
+    db().commit()
+def fail(msg,status=400): return jsonify(error=msg),status
+def current():
+    return db().execute('SELECT id,name,email,role,status FROM users WHERE id=? AND status="Active"',(session.get('uid'),)).fetchone()
+@app.before_request
+def guard():
+    if request.method in ('POST','PUT','PATCH','DELETE'):
+        if not request.is_json and not (request.path in ('/api/social/posts','/api/profile/avatar') and request.mimetype=='multipart/form-data'): return fail('JSON required',415)
+        if request.headers.get('X-Chaiwala')!='1': return fail('Missing request header',403)
+@app.get('/api/me')
+def me():
+    u=current(); return jsonify(user=dict(u) if u else None)
+@app.post('/api/register')
+def register():
+    d=request.get_json(silent=True); d=d if isinstance(d,dict) else {}
+    name,email,pw,role=[d.get(k,'') for k in ('name','email','password','role')]
+    if not all(isinstance(v,str) for v in (name,email,pw,role)): return fail('Invalid input')
+    email=email.strip().lower(); name=name.strip()
+    if role not in ('Public','Chaiwala') or not 1<=len(name)<=100 or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email) or len(email)>254 or not 12<=len(pw)<=128: return fail('Enter valid details and a password of 12–128 characters')
+    try:
+        cur=db().execute('INSERT INTO users(name,email,password,role) VALUES(?,?,?,?)',(name,email,generate_password_hash(pw),role)); db().commit()
+    except IntegrityError: return fail('Account already exists',409)
+    session.clear(); session.permanent=True; session['uid']=cur.lastrowid; return jsonify(user=dict(current())),201
+@app.post('/api/login')
+def login():
+    d=request.get_json(silent=True); d=d if isinstance(d,dict) else {}
+    email,pw,role=[d.get(k,'') for k in ('email','password','role')]
+    if not all(isinstance(v,str) for v in (email,pw,role)) or len(pw)>128 or len(email)>254: return fail('Invalid credentials',401)
+    email=email.strip().lower(); now=int(time.time()); k=hashlib.sha256((request.remote_addr or '').encode()).hexdigest()
+    a=db().execute('SELECT * FROM attempts WHERE k=?',(k,)).fetchone()
+    if a and a['until']>now and a['n']>=15: return fail('Try again in 10 minutes',429)
+    u=db().execute('SELECT * FROM users WHERE email=?',(email,)).fetchone()
+    valid=check_password_hash(u['password'] if u else DUMMY_HASH,pw)
+    if not u or not valid or u['role']!=role or u['status']!='Active':
+        n=a['n']+1 if a and a['until']>now else 1; until=a['until'] if a and a['until']>now else now+600
+        db().execute('INSERT INTO attempts VALUES(?,?,?) ON DUPLICATE KEY UPDATE n=VALUES(n), until=VALUES(until)',(k,n,until)); db().commit(); return fail('Invalid credentials',401)
+    db().execute('DELETE FROM attempts WHERE k=?',(k,)); db().commit(); session.clear(); session.permanent=True; session['uid']=u['id']; return jsonify(user=dict(current()))
+@app.post('/api/logout')
+def logout(): session.clear(); return jsonify(ok=True)
+@app.get('/api/admin/users')
+def users():
+    u=current()
+    if not u: return fail('Login required',401)
+    if u['role']!='Admin': return fail('Forbidden',403)
+    return jsonify(users=[dict(r) for r in db().execute('SELECT id,name,email,role,status FROM users ORDER BY id DESC')])
+@app.cli.command('create-admin')
+def create_admin():
+    email=input('Admin email: ').strip().lower(); pw=getpass.getpass('Password (12+ characters): ')
+    if len(email)>254 or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email) or not 12<=len(pw)<=128: raise SystemExit('Invalid input')
+    try: db().execute('INSERT INTO users(name,email,password,role) VALUES(?,?,?,?)',('Administrator',email,generate_password_hash(pw),'Admin')); db().commit()
+    except IntegrityError: raise SystemExit('Email already exists; no changes made')
+    print('Admin created')
+@app.cli.command("init-db")
+def init_db():
+    init(); print("Schema initialized")
+@app.get('/api/business/data')
+def business_data():
+    u=current()
+    if not u or u['role']!='Chaiwala': return fail('Forbidden',403)
+    import json
+    rows=db().execute('SELECT section,payload FROM business_data WHERE user_id=?',(u['id'],))
+    return jsonify(data={r['section']:json.loads(r['payload']) for r in rows})
+@app.post('/api/business/data/<section>')
+def business_save(section):
+    u=current()
+    if not u or u['role']!='Chaiwala': return fail('Forbidden',403)
+    import json
+    if section not in ('shop','menu','posts','offers','tickets','alerts'): return fail('Unknown section',404)
+    v=request.get_json().get('value') if isinstance(request.get_json(),dict) else None
+    if section=='shop' and (not isinstance(v,dict) or not all(isinstance(v.get(k),str) for k in ('name','description','location','hours')) or not isinstance(v.get('open'),bool)): return fail('Invalid shop')
+    if section in ('menu','posts','offers','tickets') and (not isinstance(v,list) or len(v)>500 or not all(isinstance(x,dict) for x in v)): return fail('Invalid records')
+    if section=='alerts' and not isinstance(v,bool): return fail('Invalid preference')
+    if len(json.dumps(v).encode())>262144: return fail('Business data too large',413)
+    db().execute('INSERT INTO business_data(user_id,section,payload) VALUES(?,?,?) ON DUPLICATE KEY UPDATE payload=VALUES(payload)',(u['id'],section,json.dumps(v))); db().commit(); return jsonify(ok=True)
+@app.get('/api/admin/accounts')
+def accounts():
+    u=current()
+    if not u or u['role']!='Admin': return fail('Forbidden',403)
+    rows=list(db().execute("SELECT id,name,email,role,status,verification FROM users WHERE role!='Admin'"))
+    return jsonify(accounts=rows)
+@app.post('/api/admin/accounts/<int:uid>')
+def account_action(uid):
+    u=current()
+    if not u or u['role']!='Admin': return fail('Forbidden',403)
+    target=db().execute("SELECT role FROM users WHERE id=? AND role!='Admin'",(uid,)).fetchone()
+    if not target: return fail('Account not found',404)
+    d=request.get_json(); action=d.get('action') if isinstance(d,dict) else None
+    if action in ('Active','Suspended'): db().execute('UPDATE users SET status=? WHERE id=?',(action,uid))
+    elif action in ('Approved','Rejected','Changes requested') and target['role']=='Chaiwala': db().execute('UPDATE users SET verification=? WHERE id=?',(action,uid))
+    else: return fail('Invalid action')
+    db().execute('INSERT INTO audit_logs(admin_id,event) VALUES(?,?)',(u['id'],f'Account {uid}: {action}')); db().commit(); return jsonify(ok=True)
+@app.get('/api/shops')
+def shops():
+    import json
+    rows=db().execute("SELECT u.id,b.section,b.payload FROM users u JOIN business_data b ON b.user_id=u.id WHERE u.role='Chaiwala' AND u.status='Active' AND u.verification='Approved' AND b.section IN ('shop','menu')")
+    result={}
+    for r in rows: result.setdefault(r['id'],{'id':r['id']})[r['section']]=json.loads(r['payload'])
+    return jsonify(shops=[v for v in result.values() if 'shop' in v and v['shop'].get('name','').strip()])
+@app.get('/api/admin/summary')
+def admin_summary():
+    u=current()
+    if not u or u['role']!='Admin': return fail('Forbidden',403)
+    reports=db().execute("SELECT COUNT(*) AS n FROM social_reports WHERE status='Open'").fetchone()['n']
+    posts=db().execute('SELECT COUNT(*) AS n FROM social_posts').fetchone()['n']
+    logs=db().execute('SELECT id,event,created_at FROM audit_logs ORDER BY id DESC LIMIT 100').fetchall()
+    return jsonify(open_reports=reports,posts=posts,logs=logs)
+from hardening import install
+install(app, db, Database)
+from social import install_social
+install_social(app, db, current, fail, root)
+from operations import install_operations
+install_operations(app, db, current, fail)
+from public_profile import install_profile
+install_profile(app,db,current,fail)
+if __name__=='__main__':
+    if production: raise RuntimeError('Use a production WSGI server')
+    app.run(port=5000)

@@ -1,0 +1,15 @@
+[Unit]
+Description=Chaiwala Flask API
+After=network.target
+[Service]
+User=chaiwala
+Group=chaiwala
+WorkingDirectory=/srv/chaiwala/backend
+EnvironmentFile=/srv/chaiwala/backend/.env
+ExecStart=/srv/chaiwala/.venv/bin/waitress-serve --listen=127.0.0.1:5000 --threads=6 --trusted-proxy=127.0.0.1 --trusted-proxy-count=1 --trusted-proxy-headers=x-forwarded-for app:app
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+
+backend/.env
+backend/.secret
+node_modules/
+__pycache__/
+backend/uploads/
