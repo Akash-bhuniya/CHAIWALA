@@ -1,0 +1,4 @@
+# Verification access-control increment (not final release)
+Run existing backend setup, then `py -m flask --app app init-db` to create business_welcome and verification_decisions. Preserve existing database and .env. Start `py app.py`; frontend `npm install` and `npm run dev`.
+Existing Admin role is treated as Super Admin; all existing Admin accounts retain authority. Existing Approved accounts remain approved. Review them before deployment. Manual identity verification is an external operational dependency, not an identity provider integration. No sensitive documents collected.
+Python compilation and TSX transpile syntax checks performed. Offline npm install failed (dependencies not cached); Flask and MySQL connector unavailable. No browser or live database testing performed. Existing cookie sessions are not server-side revocable; business status is checked on protected requests. See tracker for incomplete screens. Do not deploy as production-ready.

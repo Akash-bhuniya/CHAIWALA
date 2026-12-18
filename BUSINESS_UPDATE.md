@@ -1,0 +1,6 @@
+# Business reconstruction
+Base: Complete Navigation & Notifications. Public and Admin components unchanged; shared icon registry extended. Business uses explicit server-confirmed saves, existing business_data JSON, new role-gated studio endpoint, existing social and operations APIs. No new schema. Existing menu/offer records should conform to the new validation.
+
+Implemented layouts: welcome (after authentication), registration, verification status/help, approval welcome, dashboard, shop/edit, menu, location/hours, create (shared uploader), posts, analytics totals, reviews, comments, followers, offers, notifications, account settings, support and announcement preference. Mobile drawer and desktop sidebar.
+
+Not complete: verification document workflow, shop/menu photo storage, map/directions, Diaries, date-range analytics and views, star ratings, comment replies, paid boosts/featured placement, privacy/language settings, public shop preview/sharing, QR, and event notifications. Existing legacy Digital QR placeholder removed. Verification is admin-controlled; no documents requested in support. Feed-derived lists retain existing 100-post/50-comment caps. No live MySQL, browser or full build validation in this environment. Not pixel-verified. No demo data.

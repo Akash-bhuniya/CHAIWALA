@@ -53,7 +53,7 @@ def current():
 @app.before_request
 def guard():
     if request.method in ('POST','PUT','PATCH','DELETE'):
-        if not request.is_json and not (request.path in ('/api/social/posts','/api/profile/avatar') and request.mimetype=='multipart/form-data'): return fail('JSON required',415)
+        if not request.is_json and not ((request.path in ('/api/social/posts','/api/profile/avatar') or request.path.startswith('/api/business/images/')) and request.mimetype=='multipart/form-data'): return fail('JSON required',415)
         if request.headers.get('X-Chaiwala')!='1': return fail('Missing request header',403)
 @app.get('/api/me')
 def me():
@@ -117,6 +117,13 @@ def business_save(section):
     v=request.get_json().get('value') if isinstance(request.get_json(),dict) else None
     if section=='shop' and (not isinstance(v,dict) or not all(isinstance(v.get(k),str) for k in ('name','description','location','hours')) or not isinstance(v.get('open'),bool)): return fail('Invalid shop')
     if section in ('menu','posts','offers','tickets') and (not isinstance(v,list) or len(v)>500 or not all(isinstance(x,dict) for x in v)): return fail('Invalid records')
+    if section=='shop' and (any(len(v[k])>500 for k in ('name','description','location','hours')) or any(not isinstance(v.get(k,''),str) or len(v.get(k,''))>150 for k in ('owner','phone','type'))): return fail('Invalid shop details')
+    if section=='menu':
+        for item in v:
+            if type(item.get('id')) is not int or not isinstance(item.get('name'),str) or not 1<=len(item['name'].strip())<=150 or type(item.get('price')) not in (int,float) or not 0<=item['price']<=1000000 or item.get('category') not in ('Chai','Snacks','Combos','Other') or type(item.get('available')) is not bool: return fail('Invalid menu item')
+    if section=='offers':
+        for item in v:
+            if type(item.get('id')) is not int or not isinstance(item.get('title'),str) or not 1<=len(item['title'].strip())<=150 or not isinstance(item.get('details'),str) or not 1<=len(item['details'].strip())<=1000 or type(item.get('active')) is not bool: return fail('Invalid offer')
     if section=='alerts' and not isinstance(v,bool): return fail('Invalid preference')
     if len(json.dumps(v).encode())>262144: return fail('Business data too large',413)
     db().execute('INSERT INTO business_data(user_id,section,payload) VALUES(?,?,?) ON DUPLICATE KEY UPDATE payload=VALUES(payload)',(u['id'],section,json.dumps(v))); db().commit(); return jsonify(ok=True)
@@ -134,7 +141,7 @@ def account_action(uid):
     if not target: return fail('Account not found',404)
     d=request.get_json(); action=d.get('action') if isinstance(d,dict) else None
     if action in ('Active','Suspended'): db().execute('UPDATE users SET status=? WHERE id=?',(action,uid))
-    elif action in ('Approved','Rejected','Changes requested') and target['role']=='Chaiwala': db().execute('UPDATE users SET verification=? WHERE id=?',(action,uid))
+    elif action in ('Approved','Rejected','Changes requested'): return fail('Use business verification request review',409)
     else: return fail('Invalid action')
     db().execute('INSERT INTO audit_logs(admin_id,event) VALUES(?,?)',(u['id'],f'Account {uid}: {action}')); db().commit(); return jsonify(ok=True)
 @app.get('/api/shops')
@@ -143,6 +150,9 @@ def shops():
     rows=db().execute("SELECT u.id,b.section,b.payload FROM users u JOIN business_data b ON b.user_id=u.id WHERE u.role='Chaiwala' AND u.status='Active' AND u.verification='Approved' AND b.section IN ('shop','menu')")
     result={}
     for r in rows: result.setdefault(r['id'],{'id':r['id']})[r['section']]=json.loads(r['payload'])
+    for v in result.values():
+        if isinstance(v.get('shop'),dict):
+            v['shop']={k:x for k,x in v['shop'].items() if k in ('name','description','location','hours','open','type')}
     return jsonify(shops=[v for v in result.values() if 'shop' in v and v['shop'].get('name','').strip()])
 @app.get('/api/admin/summary')
 def admin_summary():
@@ -160,6 +170,12 @@ from operations import install_operations
 install_operations(app, db, current, fail)
 from public_profile import install_profile
 install_profile(app,db,current,fail)
+from business_studio import install_studio
+install_studio(app,db,current,fail)
+from business_extra import install_extra
+install_extra(app,db,current,fail)
+from onboarding import install_onboarding
+install_onboarding(app,db,current,fail)
 if __name__=='__main__':
     if production: raise RuntimeError('Use a production WSGI server')
     app.run(port=5000)

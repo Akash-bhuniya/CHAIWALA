@@ -15,14 +15,14 @@ def install_social(app, db, current, fail, root):
             return fn(u,*a,**kw)
         return wrapped
     def visible(pid,u):
-        return db().execute("SELECT p.* FROM social_posts p JOIN users a ON a.id=p.author_id WHERE p.id=? AND (p.author_id=? OR (p.status='Visible' AND a.status='Active' AND (a.role!='Public' OR EXISTS (SELECT 1 FROM public_profiles pp WHERE pp.user_id=a.id AND pp.private=0))) OR ?='Admin')",(pid,u['id'],u['role'])).fetchone()
+        return db().execute("SELECT p.* FROM social_posts p JOIN users a ON a.id=p.author_id WHERE p.id=? AND (p.author_id=? OR (p.status='Visible' AND a.status='Active' AND (a.role!='Chaiwala' OR a.verification='Approved') AND (a.role!='Public' OR EXISTS (SELECT 1 FROM public_profiles pp WHERE pp.user_id=a.id AND pp.private=0))) OR ?='Admin') AND (?='Admin' OR NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=p.author_id) OR (b.target_id=? AND b.user_id=p.author_id)))",(pid,u['id'],u['role'],u['role'],u['id'],u['id'])).fetchone()
     @app.get('/api/social/posts')
     @auth
     def feed(u):
-        rows=db().execute("SELECT p.id,p.author_id,p.kind,p.caption,p.status,p.created_at,a.name AS author, CONCAT('/api/social/media/',p.id) AS media,(SELECT COUNT(*) FROM social_reactions r WHERE r.post_id=p.id AND r.kind='cheer') AS cheers FROM social_posts p JOIN users a ON a.id=p.author_id WHERE p.author_id=? OR (p.status='Visible' AND a.status='Active' AND (a.role!='Public' OR EXISTS (SELECT 1 FROM public_profiles pp WHERE pp.user_id=a.id AND pp.private=0))) OR ?='Admin' ORDER BY p.id DESC LIMIT 100",(u['id'],u['role'])).fetchall()
+        rows=db().execute("SELECT p.id,p.author_id,p.kind,p.caption,p.status,p.created_at,CASE WHEN a.role='Chaiwala' THEN COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(bd.payload,'$.name')),''),a.name) ELSE a.name END AS author, CASE WHEN a.role='Chaiwala' THEN CONCAT('/api/business/images/',a.id,'/logo') ELSE NULL END AS avatar, CONCAT('/api/social/media/',p.id) AS media,(SELECT COUNT(*) FROM social_reactions r WHERE r.post_id=p.id AND r.kind='cheer') AS cheers FROM social_posts p JOIN users a ON a.id=p.author_id LEFT JOIN business_data bd ON bd.user_id=a.id AND bd.section='shop' WHERE (p.author_id=? OR (p.status='Visible' AND a.status='Active' AND (a.role!='Chaiwala' OR a.verification='Approved') AND (a.role!='Public' OR EXISTS (SELECT 1 FROM public_profiles pp WHERE pp.user_id=a.id AND pp.private=0))) OR ?='Admin') AND (?='Admin' OR NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=p.author_id) OR (b.target_id=? AND b.user_id=p.author_id))) ORDER BY (p.author_id=?) DESC,p.id DESC LIMIT 100",(u['id'],u['role'],u['role'],u['id'],u['id'],u['id'])).fetchall()
         ids=[r['id'] for r in rows]; comments={}
         for pid in ids:
-            comments[pid]=db().execute("SELECT c.id,c.body,u.name FROM social_comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=? AND u.status='Active' ORDER BY c.id DESC LIMIT 50",(pid,)).fetchall()
+            comments[pid]=db().execute("SELECT c.id,c.body,u.name FROM social_comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=? AND u.status='Active' AND (?='Admin' OR NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=c.user_id) OR (b.target_id=? AND b.user_id=c.user_id))) ORDER BY c.id DESC LIMIT 50",(pid,u['role'],u['id'],u['id'])).fetchall()
         reactions=db().execute('SELECT post_id,kind FROM social_reactions WHERE user_id=?',(u['id'],)).fetchall()
         follows=db().execute('SELECT target_id FROM social_follows WHERE user_id=?',(u['id'],)).fetchall()
         return jsonify(posts=rows,comments=comments,liked=[r['post_id'] for r in reactions if r['kind']=='cheer'],saved=[r['post_id'] for r in reactions if r['kind']=='save'],following=[r['target_id'] for r in follows],me=u['id'],name=u['name'])
@@ -49,12 +49,14 @@ def install_social(app, db, current, fail, root):
             db().execute('INSERT INTO social_posts(author_id,kind,caption,media) VALUES(?,?,?,?)',(u['id'],kind,caption,filename)); db().commit()
         except Exception:
             (uploads/filename).unlink(missing_ok=True); raise
-        return jsonify(ok=True),201
+        return jsonify(ok=True,status="Pending"),201
     @app.get('/api/social/media/<int:pid>')
     @auth
     def media(u,pid):
         p=visible(pid,u)
         if not p: return fail('Not found',404)
+        if p['kind']=='Sip' and p['status']=='Visible' and p['author_id']!=u['id'] and request.method=='GET':
+            db().execute('INSERT IGNORE INTO business_views VALUES(?,?,CURDATE())',(pid,u['id'])); db().commit()
         r=send_from_directory(uploads,p['media'],conditional=True); r.headers['Cache-Control']='private, no-store'; r.headers['X-Content-Type-Options']='nosniff'; return r
     @app.post('/api/social/posts/<int:pid>/<action>')
     @auth
@@ -91,9 +93,10 @@ def install_social(app, db, current, fail, root):
     @app.post('/api/social/follow/<int:target>')
     @auth
     def follow(u,target):
-        if target==u['id'] or not db().execute("SELECT id FROM users WHERE id=? AND status='Active' AND role!='Admin'",(target,)).fetchone(): return fail('Invalid account')
+        if target==u['id'] or not db().execute("SELECT id FROM users WHERE id=? AND status='Active' AND role!='Admin' AND (role!='Chaiwala' OR verification='Approved')",(target,)).fetchone(): return fail('Invalid account')
         enabled=(request.get_json(silent=True) or {}).get('enabled')
         if type(enabled) is not bool: return fail('Invalid enabled value')
+        if enabled and db().execute('SELECT user_id FROM public_blocks WHERE (user_id=? AND target_id=?) OR (user_id=? AND target_id=?)',(u['id'],target,target,u['id'])).fetchone(): return fail('Account unavailable',403)
         if enabled: db().execute('INSERT IGNORE INTO social_follows VALUES(?,?)',(u['id'],target))
         else: db().execute('DELETE FROM social_follows WHERE user_id=? AND target_id=?',(u['id'],target))
         db().commit(); return jsonify(ok=True)

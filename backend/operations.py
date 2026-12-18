@@ -10,7 +10,13 @@ def install_operations(app, db, current, fail):
         if u['role']!='Admin':
             if kind=='support': sql+=' AND owner_id=?'; args.append(u['id'])
             elif kind=='reviews': sql+=' AND (owner_id=? OR (target_id=? AND status="Visible") OR (status="Visible" AND target_id=?))'; args.extend([u['id'],u['id'],request.args.get('shop',0,type=int)])
-            elif kind=='notifications': sql+=' AND status="Published" AND audience IN ("All",?)'; args.append(u['role'])
+            elif kind=='notifications':
+                if u['role']=='Chaiwala':
+                    pref=db().execute("SELECT payload FROM business_data WHERE user_id=? AND section='alerts'",(u['id'],)).fetchone()
+                    if pref:
+                        import json
+                        if json.loads(pref['payload']) is False: return jsonify(records=[])
+                sql+=' AND status="Published" AND audience IN ("All",?)'; args.append(u['role'])
             elif kind=='featured': sql+=' AND status="Published"'
             else: return fail('Forbidden',403)
         return jsonify(records=db().execute(sql+' ORDER BY id DESC LIMIT 100',tuple(args)).fetchall())

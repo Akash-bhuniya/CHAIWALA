@@ -1,6 +1,6 @@
 import AuthEntry from './AuthEntry';
 import AdminApp from './AdminApp';
-import BusinessApp from './BusinessApp';
+import BusinessApp from './BusinessGate';
 import PublicApp from './PublicApp';
 import React,{useState,useEffect} from 'react';import{createRoot}from'react-dom/client';import 'bootstrap/dist/css/bootstrap.min.css';import './style.css';import './recovery.css';
 type Role='Public'|'Chaiwala'|'Admin';type User={id:number;name:string;role:Role};
