@@ -9,10 +9,16 @@ def install(app, db, Database):
         g.request_id=uuid.uuid4().hex
         if not request.path.startswith('/api/') or request.path in ('/api/health/live','/api/health/ready'): return
         if request.method not in ('GET','HEAD','OPTIONS'):
-            if request.headers.get('Sec-Fetch-Site')=='cross-site': return jsonify(error='Cross-site request denied'),403
+            if request.headers.get('Sec-Fetch-Site')=='cross-site':
+                app.logger.warning('Request denied: cross-site path=%s id=%s',request.path,g.request_id)
+                return jsonify(error='Cross-site request denied',request_id=g.request_id),403
             origin=request.headers.get('Origin')
-            allowed=os.getenv('APP_ORIGIN','http://localhost:5173')
-            if origin and origin not in (allowed, 'http://127.0.0.1:5173' if not app.config['SESSION_COOKIE_SECURE'] else allowed): return jsonify(error='Origin denied'),403
+            allowed={os.getenv('APP_ORIGIN','http://localhost:5173').strip().rstrip('/')}
+            if os.getenv('APP_ENV')!='production' and not app.config['SESSION_COOKIE_SECURE']:
+                allowed.update(('http://localhost:5173','http://127.0.0.1:5173'))
+            if origin and origin not in allowed:
+                app.logger.warning('Request denied: origin=%r path=%s id=%s',origin,request.path,g.request_id)
+                return jsonify(error='Origin denied. Check backend APP_ORIGIN configuration.',request_id=g.request_id),403
             if request.is_json and not isinstance(request.get_json(silent=True),dict): return jsonify(error='JSON object required'),400
         # Logout only clears the signed session cookie. Keep CSRF checks above,
         # but do not make signing out depend on database availability or write quota.

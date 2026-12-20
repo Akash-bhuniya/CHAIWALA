@@ -10,7 +10,7 @@ chaiwala.example.com {
     }
     handle /api/* {
         request_body {
-            max_size 32MB
+            max_size 314572800
         }
         reverse_proxy 127.0.0.1:5000
     }

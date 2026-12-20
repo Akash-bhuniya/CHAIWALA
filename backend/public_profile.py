@@ -7,6 +7,27 @@ from werkzeug.security import check_password_hash,generate_password_hash
 import re
 
 def install_profile(app,db,current,fail):
+    # Discovery is opt-in through the existing public-profile setting.
+    people_where = "u.role='Public' AND u.status='Active' AND p.private=0 AND u.id!=? AND NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=u.id) OR (b.target_id=? AND b.user_id=u.id))"
+    @app.get('/api/profile/people')
+    def people():
+        u=current()
+        if not u or u['role']!='Public': return fail('Forbidden',403)
+        uid=u['id']; q=request.args.get('q','').strip().lstrip('@')[:100]
+        rows=db().execute("SELECT u.id,p.username,p.bio,a.version, EXISTS(SELECT 1 FROM social_follows f WHERE f.user_id=? AND f.target_id=u.id) AS following, (SELECT COUNT(*) FROM social_follows f WHERE f.target_id=u.id) AS followers FROM users u JOIN public_profiles p ON p.user_id=u.id LEFT JOIN profile_avatars a ON a.user_id=u.id WHERE "+people_where+" AND (LOCATE(LOWER(?),LOWER(p.username))>0 OR ?='') ORDER BY following ASC,u.id DESC LIMIT 50",(uid,uid,uid,uid,q,q)).fetchall()
+        for row in rows:
+            version=row.pop("version",None)
+            row["avatar"]=f"/api/profile/people/{row['id']}/avatar?v={version}" if version else None
+        return jsonify(people=rows)
+    @app.get('/api/profile/people/<int:target>/avatar')
+    def people_avatar(target):
+        u=current()
+        if not u or u['role']!='Public': return fail('Forbidden',403)
+        uid=u['id']
+        row=db().execute("SELECT a.photo FROM users u JOIN public_profiles p ON p.user_id=u.id JOIN profile_avatars a ON a.user_id=u.id WHERE "+people_where+" AND u.id=?",(uid,uid,uid,target)).fetchone()
+        if not row: return fail('Not found',404)
+        return Response(bytes(row['photo']),mimetype='image/jpeg',headers={'Cache-Control':'private, no-store'})
+
     @app.route('/api/profile',methods=['GET','POST'])
     def profile():
         u=current()
@@ -16,8 +37,12 @@ def install_profile(app,db,current,fail):
             d=request.get_json(silent=True) or {}
             name=d.get('name'); bio=d.get('bio',''); username=d.get('username',''); private=d.get('private',True)
             if not isinstance(name,str) or not 1<=len(name.strip())<=100 or not isinstance(bio,str) or len(bio)>160 or not isinstance(username,str) or not re.fullmatch(r'[a-zA-Z0-9_]{3,30}',username) or type(private)!=bool: return fail('Invalid profile details')
-            if db().execute('SELECT user_id FROM public_profiles WHERE username=? AND user_id!=?',(username,uid)).fetchone(): return fail('Username already taken',409)
-            db().execute('INSERT INTO public_profiles(user_id,username,bio,private) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE username=VALUES(username),bio=VALUES(bio),private=VALUES(private)',(uid,username,bio,private))
+            username=username.lower()
+            if db().execute('SELECT user_id FROM public_profiles WHERE LOWER(username)=? AND user_id!=?',(username,uid)).fetchone(): return fail('Username already taken',409)
+            from mysql.connector import IntegrityError
+            try:
+                db().execute('UPDATE public_profiles SET username=?,bio=?,private=? WHERE user_id=?',(username,bio,private,uid))
+            except IntegrityError: return fail('Username already taken',409)
             db().execute('UPDATE users SET name=? WHERE id=?',(name.strip(),uid)); db().commit()
         row=db().execute('SELECT u.name,u.email,p.username,p.bio,COALESCE(p.private,1) AS private FROM users u LEFT JOIN public_profiles p ON p.user_id=u.id WHERE u.id=?',(uid,)).fetchone()
         avatar=db().execute("SELECT version FROM profile_avatars WHERE user_id=?",(uid,)).fetchone()
@@ -47,8 +72,8 @@ def install_profile(app,db,current,fail):
             db().execute('DELETE FROM profile_avatars WHERE user_id=?',(uid,)); db().commit(); return jsonify(avatar=None)
         f=request.files.get('photo')
         if not f: return fail('Select a photo')
-        raw=f.stream.read(5*1024*1024+1)
-        if len(raw)>5*1024*1024: return fail('Photo must be under 5 MB',413)
+        raw=f.stream.read(15*1024*1024+1)
+        if len(raw)>15*1024*1024: return fail('Photo must be under 15 MB',413)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter('error',Image.DecompressionBombWarning)

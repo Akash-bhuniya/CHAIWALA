@@ -1,0 +1,1 @@
+export default function BrandLogo({className=''}:{className?:string}){return <span className={'brand-lockup '+className}><img className="brand-light" src="/brand-light.png" alt="chaiwala."/><img className="brand-dark" src="/brand-dark.png" alt="" aria-hidden="true"/></span>}

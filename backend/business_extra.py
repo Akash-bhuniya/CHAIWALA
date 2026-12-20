@@ -13,8 +13,11 @@ def install_extra(app,db,current,fail):
         if not re.fullmatch(r'cover|logo|menu-[0-9]{1,16}',slot): return fail('Invalid image slot')
         f=request.files.get('photo')
         if not f: return fail('Select a photo')
-        raw=f.read(5*1024*1024+1)
-        if len(raw)>5*1024*1024: return fail('Photo exceeds 5 MB',413)
+        c=db(); c.execute('SELECT id FROM users WHERE id=? FOR UPDATE',(u['id'],))
+        if slot=='cover' and c.execute("SELECT id FROM business_requests WHERE user_id=? AND kind='verification' AND status='Pending'",(u['id'],)).fetchone(): return fail('Verification under review',409)
+        limit_mb = 25 if slot == "cover" else 15 if slot == "logo" else 20
+        raw=f.read(limit_mb*1024*1024+1)
+        if len(raw)>limit_mb*1024*1024: return fail(f"Photo exceeds {limit_mb} MB",413)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter('error',Image.DecompressionBombWarning)
@@ -25,6 +28,7 @@ def install_extra(app,db,current,fail):
         db().execute('INSERT INTO business_images VALUES(?,?,?) ON DUPLICATE KEY UPDATE photo=VALUES(photo)',(u['id'],slot,out.getvalue())); db().commit(); return jsonify(ok=True)
     @app.get('/api/business/images/<int:uid>/<slot>')
     def photo(uid,slot):
+        if not re.fullmatch(r'cover|logo|menu-[0-9]{1,16}',slot): return fail('Not found',404)
         u=current()
         if not u: return fail('Login required',401)
         row=db().execute("SELECT i.photo FROM business_images i JOIN users a ON a.id=i.user_id WHERE i.user_id=? AND (i.slot=? OR (?='logo' AND i.slot='cover')) AND (a.id=? OR ?='Admin' OR (a.status='Active' AND a.verification='Approved')) ORDER BY (i.slot=?) DESC LIMIT 1",(uid,slot,slot,u['id'],u['role'],slot)).fetchone()
@@ -64,6 +68,7 @@ def install_extra(app,db,current,fail):
         if not r: return fail('Pending request not found',404)
         c.execute('UPDATE business_requests SET status=? WHERE id=?',(status,rid))
         if r['kind']=='verification':
+            if status=='Approved' and not c.execute("SELECT slot FROM business_images WHERE user_id=? AND slot='private-id'",(r['user_id'],)).fetchone(): return fail('Identity proof missing; request resubmission')
             if status=='Approved' and d.get('identity_checked') is not True: return fail('Confirm manual identity and business review first')
             if status=='Rejected' and (not isinstance(reason,str) or not 1<=len(reason.strip())<=1000): return fail('Rejection reason required')
             c.execute('INSERT INTO verification_decisions VALUES(?,?,?)',(rid,u['id'],reason.strip() if status=='Rejected' else 'Manual review confirmed'))

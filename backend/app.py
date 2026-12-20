@@ -1,6 +1,7 @@
 import mysql.connector
 from mysql.connector import IntegrityError
 from dotenv import load_dotenv
+import json
 import os, secrets, time, re, hashlib, getpass
 from datetime import timedelta
 from mysql.connector.pooling import MySQLConnectionPool
@@ -19,7 +20,11 @@ if not production and not os.getenv('SECRET_KEY') and not key.exists():
     try:
         with key.open('x') as f: f.write(secrets.token_hex(32))
     except FileExistsError: pass
-app.config.update(SECRET_KEY=os.environ.get('SECRET_KEY') or key.read_text(), SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_SECURE=production or os.environ.get('COOKIE_SECURE')=='1', PERMANENT_SESSION_LIFETIME=timedelta(hours=8), SESSION_REFRESH_EACH_REQUEST=False, MAX_FORM_MEMORY_SIZE=65536, MAX_FORM_PARTS=10, MAX_CONTENT_LENGTH=32*1024*1024)
+app.config.update(SECRET_KEY=os.environ.get('SECRET_KEY') or key.read_text(), SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_SECURE=production or os.environ.get('COOKIE_SECURE')=='1', PERMANENT_SESSION_LIFETIME=timedelta(hours=8), SESSION_REFRESH_EACH_REQUEST=False, MAX_FORM_MEMORY_SIZE=1024*1024, MAX_FORM_PARTS=10, MAX_CONTENT_LENGTH=300*1024*1024)
+@app.errorhandler(413)
+def upload_too_large(error):
+    app.logger.warning("Upload rejected: path=%s content_length=%s max_content=%s max_form_memory=%s max_parts=%s", request.path, request.content_length, request.max_content_length, request.max_form_memory_size, request.max_form_parts)
+    return jsonify(error="Request exceeds upload or multipart limits. Maximum request size is 300 MiB; Sips 250 MiB, Moments 25 MiB."), 413
 _pool=None
 _pool_lock=Lock()
 class Database:
@@ -47,13 +52,26 @@ def init():
     for sql in (root/'schema.sql').read_text().split(';'):
         if sql.strip(): db().execute(sql)
     db().commit()
-def fail(msg,status=400): return jsonify(error=msg),status
+def fail(msg,status=400):
+    if status in (401,403):
+        app.logger.warning('Request denied: %s %s status=%s reason=%s',request.method,request.path,status,msg)
+    return jsonify(error=msg),status
+def ensure_profile(uid):
+    if db().execute("SELECT user_id FROM public_profiles WHERE user_id=?",(uid,)).fetchone(): return
+    from uuid import uuid4
+    db().execute("INSERT INTO public_profiles(user_id,username,private) VALUES(?,?,TRUE) ON DUPLICATE KEY UPDATE user_id=user_id",(uid,"chai_"+uuid4().hex[:24]))
+
+@app.cli.command("backfill-profiles")
+def backfill_profiles():
+    for row in db().execute("SELECT id FROM users WHERE role IN ('Public','Chaiwala')").fetchall(): ensure_profile(row["id"])
+    db().commit(); print("Missing profiles initialized; privacy preserved.")
+
 def current():
-    return db().execute('SELECT id,name,email,role,status FROM users WHERE id=? AND status="Active"',(session.get('uid'),)).fetchone()
+    return db().execute('SELECT u.id,u.name,u.email,u.role,u.status,p.username FROM users u LEFT JOIN public_profiles p ON p.user_id=u.id WHERE u.id=? AND u.status="Active"',(session.get('uid'),)).fetchone()
 @app.before_request
 def guard():
     if request.method in ('POST','PUT','PATCH','DELETE'):
-        if not request.is_json and not ((request.path in ('/api/social/posts','/api/profile/avatar') or request.path.startswith('/api/business/images/')) and request.mimetype=='multipart/form-data'): return fail('JSON required',415)
+        if not request.is_json and not ((request.path in ('/api/social/posts','/api/profile/avatar') or request.path.startswith(('/api/business/images/','/api/business/verification-docs/'))) and request.mimetype=='multipart/form-data'): return fail('JSON required',415)
         if request.headers.get('X-Chaiwala')!='1': return fail('Missing request header',403)
 @app.get('/api/me')
 def me():
@@ -65,10 +83,23 @@ def register():
     if not all(isinstance(v,str) for v in (name,email,pw,role)): return fail('Invalid input')
     email=email.strip().lower(); name=name.strip()
     if role not in ('Public','Chaiwala') or not 1<=len(name)<=100 or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email) or len(email)>254 or not 12<=len(pw)<=128: return fail('Enter valid details and a password of 12–128 characters')
+    shop=d.get('shop')
+    if role=='Chaiwala':
+        keys=('name','owner','phone','type')
+        if not isinstance(shop,dict) or any(not isinstance(shop.get(k),str) or not 1<=len(shop[k].strip())<=150 for k in keys): return fail('Complete all business details')
+        if not re.fullmatch(r'\+?[0-9]{10,15}',shop['phone']): return fail('Invalid mobile number')
+        if shop['type'] not in ('Traditional Tea Stall','Chai Café','Roadside Chai Shop','Tea Kiosk','Mobile Tea Cart','Other'): return fail('Invalid business type')
+        shop={k:shop[k].strip() for k in keys}
+        if len(shop['owner'])>100 or name!=shop['owner']: return fail('Invalid owner name')
+        shop.update(description='',hours='',open=False)
     try:
-        cur=db().execute('INSERT INTO users(name,email,password,role) VALUES(?,?,?,?)',(name,email,generate_password_hash(pw),role)); db().commit()
+        cur=db().execute('INSERT INTO users(name,email,password,role) VALUES(?,?,?,?)',(name,email,generate_password_hash(pw),role))
+        uid=cur.lastrowid
+        ensure_profile(uid)
+        if role=='Chaiwala' and shop is not None: db().execute("INSERT INTO business_data VALUES(?,'shop',?)",(uid,json.dumps(shop)))
+        db().commit()
     except IntegrityError: return fail('Account already exists',409)
-    session.clear(); session.permanent=True; session['uid']=cur.lastrowid; return jsonify(user=dict(current())),201
+    session.clear(); session.permanent=True; session['uid']=uid; return jsonify(user=dict(current())),201
 @app.post('/api/login')
 def login():
     d=request.get_json(silent=True); d=d if isinstance(d,dict) else {}
@@ -82,7 +113,9 @@ def login():
     if not u or not valid or u['role']!=role or u['status']!='Active':
         n=a['n']+1 if a and a['until']>now else 1; until=a['until'] if a and a['until']>now else now+600
         db().execute('INSERT INTO attempts VALUES(?,?,?) ON DUPLICATE KEY UPDATE n=VALUES(n), until=VALUES(until)',(k,n,until)); db().commit(); return fail('Invalid credentials',401)
-    db().execute('DELETE FROM attempts WHERE k=?',(k,)); db().commit(); session.clear(); session.permanent=True; session['uid']=u['id']; return jsonify(user=dict(current()))
+    db().execute('DELETE FROM attempts WHERE k=?',(k,));
+    if u['role'] in ('Public','Chaiwala'): ensure_profile(u['id'])
+    db().commit(); session.clear(); session.permanent=True; session['uid']=u['id']; return jsonify(user=dict(current()))
 @app.post('/api/logout')
 def logout(): session.clear(); return jsonify(ok=True)
 @app.get('/api/admin/users')

@@ -11,7 +11,7 @@ class StaticQA(unittest.TestCase):
     def test_no_secrets(self):
         for name in ('.env','.secret'): self.assertFalse((ROOT/'backend'/name).exists())
     def test_assets(self):
-        for name in ('splash.mp4','offline.html','offline.css','sw.js'): self.assertGreater((ROOT/'public'/name).stat().st_size,0)
+        for name in ('brand-light.png','offline.html','offline.css','sw.js'): self.assertGreater((ROOT/'public'/name).stat().st_size,0)
     def test_schema(self):
         s=(ROOT/'backend/schema.sql').read_text(); self.assertNotIn('INSERT INTO',s.upper()); self.assertIn('rate_windows',s)
 if __name__=='__main__': unittest.main(verbosity=2)
