@@ -8,7 +8,7 @@ import re
 
 def install_profile(app,db,current,fail):
     # Discovery is opt-in through the existing public-profile setting.
-    people_where = "u.role='Public' AND u.status='Active' AND p.private=0 AND u.id!=? AND NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=u.id) OR (b.target_id=? AND b.user_id=u.id))"
+    people_where = "u.role='Public' AND u.status='Active' AND u.id!=? AND NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=u.id) OR (b.target_id=? AND b.user_id=u.id))"
     @app.get('/api/profile/people')
     def people():
         u=current()
@@ -28,6 +28,15 @@ def install_profile(app,db,current,fail):
         if not row: return fail('Not found',404)
         return Response(bytes(row['photo']),mimetype='image/jpeg',headers={'Cache-Control':'private, no-store'})
 
+    @app.get('/api/profile/username-availability')
+    def username_availability():
+        u=current()
+        if not u or u['role']!='Public': return fail('Forbidden',403)
+        username=request.args.get('username','').lower()
+        if not re.fullmatch(r'[a-z0-9._]{3,30}',username): return fail('Invalid username')
+        taken=db().execute('SELECT user_id FROM public_profiles WHERE LOWER(username)=? AND user_id!=?',(username,u['id'])).fetchone()
+        return jsonify(username=username,available=not bool(taken))
+
     @app.route('/api/profile',methods=['GET','POST'])
     def profile():
         u=current()
@@ -36,14 +45,14 @@ def install_profile(app,db,current,fail):
         if request.method=='POST':
             d=request.get_json(silent=True) or {}
             name=d.get('name'); bio=d.get('bio',''); username=d.get('username',''); private=d.get('private',True)
-            if not isinstance(name,str) or not 1<=len(name.strip())<=100 or not isinstance(bio,str) or len(bio)>160 or not isinstance(username,str) or not re.fullmatch(r'[a-zA-Z0-9_]{3,30}',username) or type(private)!=bool: return fail('Invalid profile details')
+            if not isinstance(name,str) or not 1<=len(name.strip())<=100 or not isinstance(bio,str) or len(bio)>160 or not isinstance(username,str) or not re.fullmatch(r'[a-z0-9._]{3,30}',username.lower()) or type(private)!=bool: return fail('Invalid profile details')
             username=username.lower()
             if db().execute('SELECT user_id FROM public_profiles WHERE LOWER(username)=? AND user_id!=?',(username,uid)).fetchone(): return fail('Username already taken',409)
             from mysql.connector import IntegrityError
             try:
                 db().execute('UPDATE public_profiles SET username=?,bio=?,private=? WHERE user_id=?',(username,bio,private,uid))
             except IntegrityError: return fail('Username already taken',409)
-            db().execute('UPDATE users SET name=? WHERE id=?',(name.strip(),uid)); db().commit()
+            db().execute('UPDATE users SET name=? WHERE id=?',(name.strip(),uid)); db().execute('DELETE FROM profile_setup_pending WHERE user_id=?',(uid,)); db().commit()
         row=db().execute('SELECT u.name,u.email,p.username,p.bio,COALESCE(p.private,1) AS private FROM users u LEFT JOIN public_profiles p ON p.user_id=u.id WHERE u.id=?',(uid,)).fetchone()
         avatar=db().execute("SELECT version FROM profile_avatars WHERE user_id=?",(uid,)).fetchone()
         row["avatar"]= "/api/profile/avatar?v="+avatar["version"] if avatar else None
@@ -109,6 +118,7 @@ def install_profile(app,db,current,fail):
             if d['enabled']:
                 db().execute('INSERT IGNORE INTO public_blocks VALUES(?,?)',(uid,target))
                 db().execute('DELETE FROM social_follows WHERE (user_id=? AND target_id=?) OR (user_id=? AND target_id=?)',(uid,target,target,uid))
+                db().execute('DELETE FROM follow_requests WHERE (user_id=? AND target_id=?) OR (user_id=? AND target_id=?)',(uid,target,target,uid))
             else: db().execute('DELETE FROM public_blocks WHERE user_id=? AND target_id=?',(uid,target))
             db().commit()
         return jsonify(records=db().execute('SELECT p.username FROM public_blocks b JOIN public_profiles p ON p.user_id=b.target_id WHERE b.user_id=?',(uid,)).fetchall())
@@ -120,3 +130,37 @@ def install_profile(app,db,current,fail):
         if not isinstance(d,dict) or type(d.get('private')) is not bool: return fail('Invalid preference')
         if not db().execute('SELECT user_id FROM public_profiles WHERE user_id=?',(u['id'],)).fetchone(): return fail('Set a username in Edit Profile first')
         db().execute('UPDATE public_profiles SET private=? WHERE user_id=?',(d['private'],u['id'])); db().commit(); return jsonify(ok=True)
+
+    @app.route('/api/profile/settings',methods=['GET','POST'])
+    def essential_settings():
+        u=current()
+        if not u or u['role']!='Public': return fail('Forbidden',403)
+        uid=u['id']; keys=('cheer','comment','reply','follow','follow_request','follow_accepted')
+        if request.method=='POST':
+            d=request.get_json(silent=True) or {}
+            if any(k not in (*keys,'comments') for k in d) or any(type(d[k]) is not bool for k in keys if k in d) or ('comments' in d and d['comments'] not in ('everyone','followers','nobody')): return fail('Invalid preference')
+            db().execute('INSERT IGNORE INTO settings_preferences(user_id) VALUES(?)',(uid,))
+            for k,v in d.items(): db().execute('UPDATE settings_preferences SET '+k+'=? WHERE user_id=?',(v,uid))
+            db().commit()
+        return jsonify(db().execute('SELECT * FROM settings_preferences WHERE user_id=?',(uid,)).fetchone() or dict(comments='everyone',**{k:True for k in keys}))
+    @app.route('/api/profile/hidden',methods=['GET','POST'])
+    def hidden_posts():
+        u=current()
+        if not u: return fail('Forbidden',403)
+        if request.method=='POST':
+            pid=(request.get_json(silent=True) or {}).get('id')
+            if type(pid) is not int: return fail('Invalid post')
+            db().execute('DELETE FROM social_hidden WHERE user_id=? AND post_id=?',(u['id'],pid)); db().commit()
+        return jsonify(records=db().execute('SELECT h.post_id AS id FROM social_hidden h WHERE h.user_id=?',(u['id'],)).fetchall())
+    @app.route('/api/profile/mutes',methods=['GET','POST'])
+    def mutes():
+        u=current()
+        if not u: return fail('Forbidden',403)
+        uid=u['id']
+        if request.method=='POST':
+            d=request.get_json(silent=True) or {}; name=d.get('username'); enabled=d.get('enabled')
+            if not isinstance(name,str) or type(enabled) is not bool: return fail('Invalid input')
+            row=db().execute('SELECT user_id FROM public_profiles WHERE username=?',(name.strip().lstrip('@'),)).fetchone()
+            if not row or row['user_id']==uid: return fail('Invalid account')
+            db().execute('INSERT IGNORE INTO muted_accounts VALUES(?,?)' if enabled else 'DELETE FROM muted_accounts WHERE user_id=? AND target_id=?',(uid,row['user_id'])); db().commit()
+        return jsonify(records=db().execute('SELECT p.username FROM muted_accounts m JOIN public_profiles p ON p.user_id=m.target_id WHERE m.user_id=?',(uid,)).fetchall())

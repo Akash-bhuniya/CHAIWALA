@@ -67,7 +67,7 @@ def backfill_profiles():
     db().commit(); print("Missing profiles initialized; privacy preserved.")
 
 def current():
-    return db().execute('SELECT u.id,u.name,u.email,u.role,u.status,p.username FROM users u LEFT JOIN public_profiles p ON p.user_id=u.id WHERE u.id=? AND u.status="Active"',(session.get('uid'),)).fetchone()
+    return db().execute('SELECT u.id,u.name,u.email,u.role,u.status,p.username, EXISTS(SELECT 1 FROM profile_setup_pending sp WHERE sp.user_id=u.id) AS setup_pending FROM users u LEFT JOIN public_profiles p ON p.user_id=u.id WHERE u.id=? AND u.status="Active"',(session.get('uid'),)).fetchone()
 @app.before_request
 def guard():
     if request.method in ('POST','PUT','PATCH','DELETE'):
@@ -96,6 +96,7 @@ def register():
         cur=db().execute('INSERT INTO users(name,email,password,role) VALUES(?,?,?,?)',(name,email,generate_password_hash(pw),role))
         uid=cur.lastrowid
         ensure_profile(uid)
+        if role=='Public': db().execute('INSERT INTO profile_setup_pending(user_id) VALUES(?)',(uid,))
         if role=='Chaiwala' and shop is not None: db().execute("INSERT INTO business_data VALUES(?,'shop',?)",(uid,json.dumps(shop)))
         db().commit()
     except IntegrityError: return fail('Account already exists',409)
@@ -187,6 +188,18 @@ def shops():
         if isinstance(v.get('shop'),dict):
             v['shop']={k:x for k,x in v['shop'].items() if k in ('name','description','location','hours','open','type')}
     return jsonify(shops=[v for v in result.values() if 'shop' in v and v['shop'].get('name','').strip()])
+@app.get('/api/shops/<int:uid>')
+def public_shop(uid):
+    import json
+    u=current()
+    if not u: return fail('Login required',401)
+    c=db()
+    account=c.execute("SELECT a.id,p.username, EXISTS(SELECT 1 FROM profile_setup_pending sp WHERE sp.user_id=a.id) AS setup_pending FROM users a LEFT JOIN public_profiles p ON p.user_id=a.id WHERE a.id=? AND a.role='Chaiwala' AND a.status='Active' AND a.verification='Approved' AND NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=a.id) OR (b.target_id=? AND b.user_id=a.id))",(uid,u['id'],u['id'])).fetchone()
+    if not account: return fail('Shop unavailable',404)
+    data={r['section']:json.loads(r['payload']) for r in c.execute("SELECT section,payload FROM business_data WHERE user_id=? AND section IN ('shop','menu','offers')",(uid,)).fetchall()}
+    shop={k:v for k,v in data.get('shop',{}).items() if k in ('name','description','location','hours','open','type','phone')}
+    posts=c.execute("SELECT id,kind,caption,CONCAT('/api/social/media/',id) AS media FROM social_posts WHERE author_id=? AND status='Visible' ORDER BY id DESC LIMIT 100",(uid,)).fetchall()
+    return jsonify(shop=shop,username=account['username'],menu=data.get('menu',[]),offers=[x for x in data.get('offers',[]) if x.get('active')],posts=posts,followers=c.execute('SELECT COUNT(*) AS n FROM social_follows WHERE target_id=?',(uid,)).fetchone()['n'],following=bool(c.execute('SELECT user_id FROM social_follows WHERE user_id=? AND target_id=?',(u['id'],uid)).fetchone()),reviews=c.execute("SELECT COUNT(*) AS n FROM operations WHERE kind='reviews' AND target_id=? AND status='Visible'",(uid,)).fetchone()['n'])
 @app.get('/api/admin/summary')
 def admin_summary():
     u=current()

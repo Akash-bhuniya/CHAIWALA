@@ -1,0 +1,29 @@
+/* Shared UI controls only: keep logos, illustrations and cinematic splash intact. */
+.cw-ui-icon{flex-shrink:0;vertical-align:middle;transform-origin:center;transition:scale .2s ease,rotate .24s ease,fill .2s ease;stroke-width:2.3}
+.cw-nav button,.bs-side button,.admin-menu button{font-size:15px;font-weight:600;line-height:1.35;min-height:44px}
+.cw-nav button .cw-ui-icon,.bs-side button .cw-ui-icon{width:26px;height:26px;stroke-width:2.4}
+.cw-page-heading h1,.bs-main h1,.admin-main h1{font-size:clamp(25px,3vw,32px);font-weight:700;line-height:1.2}
+.cw-card h2,.bs-card h2,.admin-card h2{font-size:clamp(19px,2vw,24px);font-weight:650;line-height:1.3}
+.cw-card h3,.bs-card h3,.admin-card h3{font-size:18px;font-weight:600}
+.cw-author strong,.sip-caption strong{font-size:16px;font-weight:650}
+.feed-caption,.sip-caption,.profile-bio{font-size:15px;line-height:1.5}
+.cw-author small,.collection-title small,.admin-metrics span,.admin-status,.entry-security,.entry-form small{font-size:13px;line-height:1.4}
+.collection-label,.bs-tabs button,.bs-tiles button,.myshop-actions button,.entry-switch{font-size:15px;font-weight:600}
+.cw-actions button,.post-actions button{font-size:14px;font-weight:600;min-height:44px}
+.cw-actions .cw-ui-icon,.post-actions .cw-ui-icon{width:28px;height:28px;stroke-width:2.4}
+.sip-actions button{min-width:44px;min-height:44px;font-size:13px;font-weight:600}
+.sip-actions svg{width:32px;height:32px;stroke-width:2.4}
+.cw-back,.collection-back,.collection-new,.bs-close{min-width:44px;min-height:44px}
+.entry-form label,.bs-form label{font-size:15px;font-weight:600}
+.entry-primary,.community-signin,.cw-primary,.cw-submit{font-size:16px;font-weight:650;min-height:44px}
+.cw-main .form-control,.bs-main .form-control,.admin-main .form-control{font-size:16px}
+.cw-main button:focus-visible,.cw-nav button:focus-visible,.bs-body button:focus-visible,.admin-main button:focus-visible,.entry-content button:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+@media(hover:hover) and (pointer:fine){button:not(:disabled):hover>.cw-ui-icon{scale:1.08}button:not(:disabled):hover>.cw-ui-icon[data-icon="Settings"]{rotate:35deg}button:not(:disabled):hover>.cw-ui-icon[data-icon="Create"]{rotate:12deg}button:not(:disabled):hover>.cw-ui-icon[data-icon="Share"]{translate:2px -2px}}
+button:not(:disabled):active .cw-ui-icon{scale:.9}
+button:not(:disabled):active .cw-ui-icon[data-icon="Notifications"]{animation:cw-bell .35s ease}
+.cw-ui-icon[data-icon="CollectionFilled"]{animation:cw-icon-pop .3s ease both}
+.sip-actions button[aria-pressed="true"]>svg,.post-actions button[aria-pressed="true"]>svg{animation:cw-icon-pop .3s ease both}
+@keyframes cw-icon-pop{0%{scale:.85}55%{scale:1.15}100%{scale:1}}
+@keyframes cw-bell{0%,100%{rotate:0deg}25%{rotate:14deg}75%{rotate:-14deg}}
+@media(max-width:767px){.cw-nav button{font-size:12px;font-weight:600;min-width:0;min-height:48px;gap:3px}.cw-nav button .cw-ui-icon{width:28px;height:28px}.sip-actions{gap:6px}.cw-actions button,.post-actions button{font-size:13px}}
+@media(prefers-reduced-motion:reduce){.cw-ui-icon,.sip-actions button>svg,.post-actions button>svg{animation:none!important;transition:none!important;scale:1!important;rotate:0deg!important;translate:0!important}}
