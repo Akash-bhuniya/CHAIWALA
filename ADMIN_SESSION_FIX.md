@@ -1,0 +1,4 @@
+# Admin session isolation
+Main Public/Chaiwala cookie unchanged; admin uses a separately signed HttpOnly cookie scoped to /api/admin-session/. Admin requests are routed through that prefix, including moderation media and verification links. Old admin login sessions must sign in again. Main login/logout and admin login/logout modify different cookies. Role validation is server-side. Existing signed-cookie logout semantics remain; this is not a server-side token revocation redesign.
+Corrected public_shop SQL alias from u.id to a.id.
+No schema changes. Restart Flask and Vite; open /admin/login in another tab. Test both logout directions, refresh, moderation and verification links. Python compilation, TypeScript transpilation and route/scope assertions passed. Live Flask/MySQL and browser testing not performed (dependencies/database unavailable).

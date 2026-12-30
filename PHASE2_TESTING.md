@@ -1,0 +1,4 @@
+# Phase 2 increment: Diaries
+Back up database and preserve existing .env and uploads. Run `py -m flask --app app phase2-migrate` in backend, then restart backend and frontend. Migration creates two tables only.
+Test: create photo and MP4 Diary, caption, preview/cancel, reload persistence, second account view, owner viewers list, duplicate view, private account and blocked account access, direct media URL access, delete own Diary, 24-hour expiry, previous/next, video completion, mobile layout, Phase 1 regression.
+Limitations: expired media is hidden by server but not physically purged; upload progress/retry beyond manual retry, media moderation/reporting, thumbnail selection, multi-photo Moments, Sips gesture improvements and full browser/MySQL tests are pending. This is an increment, not complete Phase 2.

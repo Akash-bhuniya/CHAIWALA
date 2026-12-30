@@ -1,0 +1,8 @@
+# Batch 02 incremental update
+Base: CHAIWALA-Admin-Batch01.zip. Run existing Phase 1 and Phase 2 migrations if not already applied, then back up MySQL and run `py -m flask --app app batch02-migrate` from backend before starting the updated app. Migration adds two status columns and a review table; no rows are deleted. MySQL DDL may auto-commit; retry is supported.
+
+Added dedicated moderation queue with server-side search, status filtering, pagination, media review and reason-required reversible publication decisions. Diary and comment visibility checks exclude moderated records in their main APIs. Removal means Rejected, not physical deletion. Admin audit records include reason. Existing post moderation endpoint remains for compatibility. Verification review progress is stored per administrator/application, and approval checks stored review marks. Save progress explicitly or confirm approval to save.
+
+Not complete: individual correction enforcement, document snapshots, automatic identity masking, creator notifications, bulk moderation, full visibility audit of secondary surfaces (including existing notification text), and live database/browser tests. Existing verification isolated tests need updating for the new review table. No claim of production readiness. Python compilation and TS transpilation syntax checks only.
+
+Manual checks: migration twice; all four tabs and filters; private admin media access; hide/restore each kind and verify public visibility; reason validation; audit history; save review then reload; approve only after all required reviews; all palettes and mobile; public/business regression.

@@ -16,7 +16,7 @@ def install_operations(app, db, current, fail):
                     if pref:
                         import json
                         if json.loads(pref['payload']) is False: return jsonify(records=[])
-                sql+=' AND status="Published" AND audience IN ("All",?)'; args.append(u['role'])
+                sql+=' AND status="Published" AND audience IN ("All",?) AND (target_id IS NULL OR target_id=?) AND NOT EXISTS (SELECT 1 FROM announcement_schedule s WHERE s.operation_id=operations.id AND s.starts>UTC_TIMESTAMP())'; args.extend([u['role'],u['id']])
             elif kind=='featured': sql+=' AND status="Published"'
             else: return fail('Forbidden',403)
         return jsonify(records=db().execute(sql+' ORDER BY id DESC LIMIT 100',tuple(args)).fetchall())

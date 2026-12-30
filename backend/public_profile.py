@@ -14,7 +14,8 @@ def install_profile(app,db,current,fail):
         u=current()
         if not u or u['role']!='Public': return fail('Forbidden',403)
         uid=u['id']; q=request.args.get('q','').strip().lstrip('@')[:100]
-        rows=db().execute("SELECT u.id,p.username,p.bio,a.version, EXISTS(SELECT 1 FROM social_follows f WHERE f.user_id=? AND f.target_id=u.id) AS following, (SELECT COUNT(*) FROM social_follows f WHERE f.target_id=u.id) AS followers FROM users u JOIN public_profiles p ON p.user_id=u.id LEFT JOIN profile_avatars a ON a.user_id=u.id WHERE "+people_where+" AND (LOCATE(LOWER(?),LOWER(p.username))>0 OR ?='') ORDER BY following ASC,u.id DESC LIMIT 50",(uid,uid,uid,uid,q,q)).fetchall()
+        following_only=request.args.get("filter")=="following"
+        rows=db().execute("SELECT u.id,u.name,p.username,p.private,CASE WHEN p.private=0 THEN p.bio ELSE '' END AS bio,a.version, EXISTS(SELECT 1 FROM follow_requests fr WHERE fr.user_id=? AND fr.target_id=u.id) AS pending, EXISTS(SELECT 1 FROM social_follows f WHERE f.user_id=? AND f.target_id=u.id) AS following, (SELECT COUNT(*) FROM social_follows f WHERE f.target_id=u.id) AS followers FROM users u JOIN public_profiles p ON p.user_id=u.id LEFT JOIN profile_avatars a ON a.user_id=u.id WHERE "+people_where+" AND NOT EXISTS (SELECT 1 FROM profile_setup_pending sp WHERE sp.user_id=u.id) "+(" AND EXISTS (SELECT 1 FROM social_follows sf WHERE sf.user_id=? AND sf.target_id=u.id) " if following_only else "")+" AND (LOCATE(LOWER(?),LOWER(p.username))>0 OR LOCATE(LOWER(?),LOWER(u.name))>0 OR ?='') ORDER BY "+("u.id DESC" if request.args.get("filter")=="new" else "following ASC,u.id DESC")+" LIMIT 50",(uid,uid,uid,uid,uid)+((uid,) if following_only else ())+(q,q,q)).fetchall()
         for row in rows:
             version=row.pop("version",None)
             row["avatar"]=f"/api/profile/people/{row['id']}/avatar?v={version}" if version else None
@@ -27,6 +28,29 @@ def install_profile(app,db,current,fail):
         row=db().execute("SELECT a.photo FROM users u JOIN public_profiles p ON p.user_id=u.id JOIN profile_avatars a ON a.user_id=u.id WHERE "+people_where+" AND u.id=?",(uid,uid,uid,target)).fetchone()
         if not row: return fail('Not found',404)
         return Response(bytes(row['photo']),mimetype='image/jpeg',headers={'Cache-Control':'private, no-store'})
+
+    @app.get('/api/profile/member/<username>')
+    def member(username):
+        u=current()
+        if not u or u['role']!='Public' or u.get('setup_pending'): return fail('Forbidden',403)
+        uid=u['id']; c=db()
+        row=c.execute("SELECT u.id,u.name,p.username,p.bio,p.private,a.version, EXISTS(SELECT 1 FROM social_follows f WHERE f.user_id=? AND f.target_id=u.id) AS following, EXISTS(SELECT 1 FROM follow_requests f WHERE f.user_id=? AND f.target_id=u.id) AS pending, EXISTS(SELECT 1 FROM muted_accounts m WHERE m.user_id=? AND m.target_id=u.id) AS muted FROM users u JOIN public_profiles p ON p.user_id=u.id LEFT JOIN profile_avatars a ON a.user_id=u.id WHERE "+people_where+" AND p.username=? AND NOT EXISTS (SELECT 1 FROM profile_setup_pending sp WHERE sp.user_id=u.id)",(uid,uid,uid,uid,uid,uid,username.lower())).fetchone()
+        if not row: return fail('Account unavailable',404)
+        target=row['id']; allowed=not row['private'] or bool(row['following']); version=row.pop('version',None)
+        row['avatar']=f'/api/profile/people/{target}/avatar?v={version}' if version else None
+        row['allowed']=allowed
+        if not allowed: row['bio']=''
+        posts=c.execute("SELECT id,kind,caption,CONCAT('/api/social/media/',id) AS media FROM social_posts WHERE author_id=? AND status='Visible' ORDER BY id DESC LIMIT 100",(target,)).fetchall() if allowed else []
+        counts={}
+        for key,col in [('followers','target_id'),('following','user_id')]:
+            counts[key]=c.execute('SELECT COUNT(*) AS n FROM social_follows WHERE '+col+'=?',(target,)).fetchone()['n']
+        counts['posts']=c.execute("SELECT COUNT(*) AS n FROM social_posts WHERE author_id=? AND status='Visible'",(target,)).fetchone()['n']
+        members=[]
+        direction=request.args.get('list')
+        if allowed and direction in ('followers','following'):
+            join_col,where_col=('user_id','target_id') if direction=='followers' else ('target_id','user_id')
+            members=c.execute("SELECT u.id,u.name,p.username FROM social_follows f JOIN users u ON u.id=f."+join_col+" JOIN public_profiles p ON p.user_id=u.id WHERE f."+where_col+"=? AND u.status='Active' AND u.role='Public' AND NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=u.id) OR (b.target_id=? AND b.user_id=u.id)) ORDER BY u.id DESC LIMIT 100",(target,uid,uid)).fetchall()
+        return jsonify(profile=row,counts=counts,posts=posts,members=members)
 
     @app.get('/api/profile/username-availability')
     def username_availability():

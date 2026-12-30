@@ -19,3 +19,4 @@
  .cw-comment-sheet:not(.cw-shop-detail) .cw-comment-grip{height:24px}
 }
 @media(prefers-reduced-motion:reduce){.cw-comment-overlay .cw-comment-sheet{transition:none!important}}
+.cw-comment-name{font-weight:700;color:inherit;text-decoration:none}.cw-comment-list time{font-size:11px;opacity:.65}.cw-comment-list button[aria-pressed=true]{color:#d24c66}.cw-comment-list article{min-width:0}.cw-comment-list article p{overflow-wrap:anywhere}.cw-comment-list article p a{color:#ad663c;font-weight:600}

@@ -1,3 +1,4 @@
+import re
 from flask import request, jsonify, send_from_directory
 from uuid import uuid4
 from functools import wraps
@@ -17,13 +18,13 @@ def install_social(app, db, current, fail, root):
         return wrapped
     def visible(pid,u):
         return db().execute("SELECT p.* FROM social_posts p JOIN users a ON a.id=p.author_id WHERE p.id=? AND (p.author_id=? OR (p.status='Visible' AND a.status='Active' AND (a.role!='Chaiwala' OR a.verification='Approved') AND (a.role!='Public' OR EXISTS (SELECT 1 FROM public_profiles pp WHERE pp.user_id=a.id AND (pp.private=0 OR EXISTS (SELECT 1 FROM social_follows f WHERE f.user_id=? AND f.target_id=a.id))))) OR ?='Admin') AND (?='Admin' OR NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=p.author_id) OR (b.target_id=? AND b.user_id=p.author_id)))",(pid,u['id'],u['id'],u['role'],u['role'],u['id'],u['id'])).fetchone()
-    def notify(recipient,actor,kind,pid=None,body=''):
+    def notify(recipient,actor,kind,pid=None,body='',comment_id=None):
         if recipient==actor: return
         if db().execute('SELECT 1 FROM public_blocks WHERE (user_id=? AND target_id=?) OR (user_id=? AND target_id=?)',(recipient,actor,actor,recipient)).fetchone(): return
         prefs=db().execute('SELECT * FROM settings_preferences WHERE user_id=?',(recipient,)).fetchone() or {}
-        if not prefs.get(kind,True): return
+        if not prefs.get({'mention':'reply','comment_cheer':'cheer'}.get(kind,kind),True): return
         if recipient!=actor:
-            db().execute('INSERT INTO social_activity(recipient,actor,kind,post_id,body) VALUES(?,?,?,?,?)',(recipient,actor,kind,pid,body))
+            db().execute('INSERT INTO social_activity(recipient,actor,kind,post_id,body,comment_id) VALUES(?,?,?,?,?,?)',(recipient,actor,kind,pid,body,comment_id))
     def can_comment(p,u):
         if p['author_id']==u['id']: return True
         pref=db().execute('SELECT comments FROM settings_preferences WHERE user_id=?',(p['author_id'],)).fetchone() or {'comments':'everyone'}
@@ -32,27 +33,37 @@ def install_social(app, db, current, fail, root):
     @auth
     def activity(u):
         if request.method=='POST':
-            db().execute('UPDATE social_activity SET seen=1 WHERE recipient=?',(u['id'],)); db().commit()
-        rows=db().execute("SELECT n.*,COALESCE(p.username,'member') AS username,s.kind AS post_kind FROM social_activity n JOIN users a ON a.id=n.actor LEFT JOIN public_profiles p ON p.user_id=n.actor LEFT JOIN social_posts s ON s.id=n.post_id WHERE n.recipient=? AND a.status='Active' AND NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=n.recipient AND b.target_id=n.actor) OR (b.target_id=n.recipient AND b.user_id=n.actor)) ORDER BY n.id DESC LIMIT 100",(u['id'],)).fetchall()
+            data=request.get_json(silent=True) or {}
+            nid=data.get('id')
+            if nid is not None:
+                if type(nid) is not int or nid<1: return fail('Invalid activity')
+                db().execute('UPDATE social_activity SET seen=1 WHERE recipient=? AND id=?',(u['id'],nid))
+            else: db().execute('UPDATE social_activity SET seen=1 WHERE recipient=?',(u['id'],))
+            db().commit()
+        rows=db().execute("SELECT n.*,COALESCE(p.username,'member') AS username,s.kind AS post_kind,a.role,av.version, EXISTS(SELECT 1 FROM social_follows f WHERE f.user_id=n.recipient AND f.target_id=n.actor) AS following, EXISTS(SELECT 1 FROM follow_requests f WHERE f.user_id=n.recipient AND f.target_id=n.actor) AS pending, EXISTS(SELECT 1 FROM follow_requests f WHERE f.user_id=n.actor AND f.target_id=n.recipient) AS incoming FROM social_activity n JOIN users a ON a.id=n.actor LEFT JOIN public_profiles p ON p.user_id=n.actor LEFT JOIN profile_avatars av ON av.user_id=n.actor LEFT JOIN social_posts s ON s.id=n.post_id WHERE n.recipient=? AND a.status='Active' AND NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=n.recipient AND b.target_id=n.actor) OR (b.target_id=n.recipient AND b.user_id=n.actor)) ORDER BY n.id DESC LIMIT 100",(u['id'],)).fetchall()
+        for r in rows:
+            r['avatar']=('/api/business/images/'+str(r['actor'])+'/logo' if r['role']=='Chaiwala' else ('/api/profile/avatar' if r['actor']==u['id'] else '/api/profile/people/'+str(r['actor'])+'/avatar') if r['version'] else None)
+            r['post_available']=bool(r['post_id'] and visible(r['post_id'],u))
         return jsonify(records=rows,unread=sum(not r['seen'] for r in rows))
     @app.get('/api/social/posts/<int:pid>/cheers')
     @auth
     def cheers(u,pid):
         if not visible(pid,u): return fail('Not found',404)
-        rows=db().execute("SELECT a.id,COALESCE(p.username,'member') AS username,EXISTS(SELECT 1 FROM social_follows f WHERE f.user_id=? AND f.target_id=a.id) AS following FROM social_reactions r JOIN users a ON a.id=r.user_id LEFT JOIN public_profiles p ON p.user_id=a.id WHERE r.post_id=? AND r.kind='cheer' AND a.status='Active' AND NOT EXISTS(SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=a.id) OR (b.target_id=? AND b.user_id=a.id)) LIMIT 200",(u['id'],pid,u['id'],u['id'])).fetchall()
+        rows=db().execute("SELECT a.id,a.role,COALESCE(p.username,'member') AS username, CASE WHEN a.role='Chaiwala' THEN CONCAT('/api/business/images/',a.id,'/logo') ELSE CONCAT('/api/profile/people/',a.id,'/avatar') END AS avatar,EXISTS(SELECT 1 FROM social_follows f WHERE f.user_id=? AND f.target_id=a.id) AS following FROM social_reactions r JOIN users a ON a.id=r.user_id LEFT JOIN public_profiles p ON p.user_id=a.id WHERE r.post_id=? AND r.kind='cheer' AND a.status='Active' AND NOT EXISTS(SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=a.id) OR (b.target_id=? AND b.user_id=a.id)) LIMIT 200",(u['id'],pid,u['id'],u['id'])).fetchall()
         return jsonify(records=rows,me=u['id'])
     @app.get('/api/social/posts')
     @auth
     def feed(u):
         saved_only=request.args.get("saved")=="1"
-        rows=db().execute("SELECT p.id,p.author_id,p.kind,p.caption,p.status,p.created_at,CONCAT('@',COALESCE(ap.username,'member')) AS author, CASE WHEN a.role='Chaiwala' THEN CONCAT('/api/business/images/',a.id,'/logo') WHEN av.version IS NOT NULL THEN CONCAT('/api/social/avatar/',p.id,CHAR(63),'v=',av.version) ELSE NULL END AS avatar, CONCAT('/api/social/media/',p.id) AS media,(SELECT COUNT(*) FROM social_reactions r WHERE r.post_id=p.id AND r.kind='cheer') AS cheers FROM social_posts p JOIN users a ON a.id=p.author_id LEFT JOIN public_profiles ap ON ap.user_id=a.id LEFT JOIN profile_avatars av ON av.user_id=a.id WHERE (p.author_id=? OR (p.status='Visible' AND a.status='Active' AND (a.role!='Chaiwala' OR a.verification='Approved') AND (a.role!='Public' OR EXISTS (SELECT 1 FROM public_profiles pp WHERE pp.user_id=a.id AND (pp.private=0 OR EXISTS (SELECT 1 FROM social_follows f WHERE f.user_id=? AND f.target_id=a.id))))) OR ?='Admin') AND (?='Admin' OR NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=p.author_id) OR (b.target_id=? AND b.user_id=p.author_id))) " + (" AND EXISTS (SELECT 1 FROM social_reactions sr WHERE sr.user_id=? AND sr.post_id=p.id AND sr.kind='save')" if saved_only else "") + " ORDER BY p.id DESC" + ("" if saved_only else " LIMIT 100"),(u['id'],u['id'],u['role'],u['role'],u['id'],u['id'])+((u['id'],) if saved_only else ())).fetchall()
+        exact=request.args.get("id",type=int)
+        rows=db().execute("SELECT p.id,p.author_id,a.role AS author_role,p.kind,p.caption,p.status,p.created_at,CONCAT('@',COALESCE(ap.username,'member')) AS author, CASE WHEN a.role='Chaiwala' THEN CONCAT('/api/business/images/',a.id,'/logo') WHEN av.version IS NOT NULL THEN CONCAT('/api/social/avatar/',p.id,CHAR(63),'v=',av.version) ELSE NULL END AS avatar, CONCAT('/api/social/media/',p.id) AS media,(SELECT COUNT(*) FROM social_reactions r WHERE r.post_id=p.id AND r.kind='cheer') AS cheers FROM social_posts p JOIN users a ON a.id=p.author_id LEFT JOIN public_profiles ap ON ap.user_id=a.id LEFT JOIN profile_avatars av ON av.user_id=a.id WHERE (p.author_id=? OR (p.status='Visible' AND a.status='Active' AND (a.role!='Chaiwala' OR a.verification='Approved') AND (a.role!='Public' OR EXISTS (SELECT 1 FROM public_profiles pp WHERE pp.user_id=a.id AND (pp.private=0 OR EXISTS (SELECT 1 FROM social_follows f WHERE f.user_id=? AND f.target_id=a.id))))) OR ?='Admin') AND (?='Admin' OR NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=p.author_id) OR (b.target_id=? AND b.user_id=p.author_id))) " + (" AND EXISTS (SELECT 1 FROM social_reactions sr WHERE sr.user_id=? AND sr.post_id=p.id AND sr.kind='save')" if saved_only else "") + (" AND p.id=?" if exact else "") + " ORDER BY p.id DESC" + ("" if saved_only else " LIMIT 100"),(u['id'],u['id'],u['role'],u['role'],u['id'],u['id'])+((u['id'],) if saved_only else ())+((exact,) if exact else ())).fetchall()
         hidden={r['post_id'] for r in db().execute('SELECT post_id FROM social_hidden WHERE user_id=?',(u['id'],)).fetchall()}
-        if not saved_only and u['role']!='Admin':
+        if not exact and not saved_only and u['role']!='Admin':
             muted={r['target_id'] for r in db().execute('SELECT target_id FROM muted_accounts WHERE user_id=?',(u['id'],)).fetchall()}
             rows=[r for r in rows if r['id'] not in hidden and r['author_id'] not in muted]
         ids=[r['id'] for r in rows]; comments={}
         for pid in ids:
-            comments[pid]=db().execute("SELECT c.id,c.body,CONCAT('@',COALESCE(cp.username,'member')) AS name FROM social_comments c JOIN users u ON u.id=c.user_id LEFT JOIN public_profiles cp ON cp.user_id=u.id WHERE c.post_id=? AND u.status='Active' AND (?='Admin' OR NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=c.user_id) OR (b.target_id=? AND b.user_id=c.user_id))) ORDER BY c.id DESC LIMIT 50",(pid,u['role'],u['id'],u['id'])).fetchall()
+            comments[pid]=db().execute("SELECT c.id,c.body,CONCAT('@',COALESCE(cp.username,'member')) AS name FROM social_comments c JOIN users u ON u.id=c.user_id LEFT JOIN public_profiles cp ON cp.user_id=u.id WHERE c.post_id=? AND c.moderation_status='Visible' AND u.status='Active' AND (?='Admin' OR NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=c.user_id) OR (b.target_id=? AND b.user_id=c.user_id))) ORDER BY c.id DESC LIMIT 50",(pid,u['role'],u['id'],u['id'])).fetchall()
         reactions=db().execute('SELECT post_id,kind FROM social_reactions WHERE user_id=?',(u['id'],)).fetchall()
         follows=db().execute('SELECT target_id FROM social_follows WHERE user_id=?',(u['id'],)).fetchall()
         return jsonify(posts=rows,comments=comments,liked=[r['post_id'] for r in reactions if r['kind']=='cheer'],saved=[r['post_id'] for r in reactions if r['kind']=='save'],following=[r['target_id'] for r in follows],me=u['id'],name="@"+(u.get("username") or "member"))
@@ -158,20 +169,45 @@ def install_social(app, db, current, fail, root):
     def comment_thread(u,pid):
         p=visible(pid,u)
         if not p or p['status']!='Visible': return fail('Not found',404)
+        uid=u['id']
         if request.method=='GET':
-            rows=db().execute("SELECT c.id,c.body,CONCAT('@',COALESCE(cp.username,'member')) AS name,c.user_id=? AS mine,CASE WHEN a.role='Chaiwala' THEN CONCAT('/api/business/images/',a.id,'/logo') WHEN av.user_id IS NOT NULL THEN CONCAT('/api/social/comments/avatar/',c.id) ELSE NULL END AS avatar FROM social_comments c JOIN users a ON a.id=c.user_id LEFT JOIN public_profiles cp ON cp.user_id=a.id LEFT JOIN profile_avatars av ON av.user_id=a.id WHERE c.post_id=? AND a.status='Active' AND NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=c.user_id) OR (b.target_id=? AND b.user_id=c.user_id)) ORDER BY c.id DESC LIMIT 100",(u['id'],pid,u['id'],u['id'])).fetchall()
-            return jsonify(comments=rows)
+            rows=db().execute("SELECT c.*, a.role, CONCAT('@',COALESCE(cp.username,'member')) AS name,c.user_id=? AS mine,c.user_id=? AS author, (SELECT COUNT(*) FROM comment_cheers k WHERE k.comment_id=c.id) AS cheers, EXISTS(SELECT 1 FROM comment_cheers k WHERE k.comment_id=c.id AND k.user_id=?) AS liked, CASE WHEN a.role='Chaiwala' THEN CONCAT('/api/business/images/',a.id,'/logo') WHEN av.user_id IS NOT NULL THEN CONCAT('/api/social/comments/avatar/',c.id) ELSE NULL END AS avatar FROM social_comments c JOIN users a ON a.id=c.user_id LEFT JOIN public_profiles cp ON cp.user_id=a.id LEFT JOIN profile_avatars av ON av.user_id=a.id WHERE c.post_id=? AND c.moderation_status='Visible' AND a.status='Active' AND NOT EXISTS (SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=c.user_id) OR (b.target_id=? AND b.user_id=c.user_id)) ORDER BY c.pinned DESC,c.id ASC LIMIT 500",(uid,p['author_id'],uid,pid,uid,uid)).fetchall()
+            return jsonify(comments=rows,can_pin=uid==p['author_id'])
         d=request.get_json(silent=True) or {}; action=d.get('action'); body=d.get('body'); cid=d.get('id')
         if action in ('create','edit') and (not isinstance(body,str) or not 1<=len(body.strip())<=500): return fail('Invalid comment')
+        def target(cid):
+            if type(cid) is not int: return None
+            return db().execute("SELECT c.* FROM social_comments c JOIN users a ON a.id=c.user_id WHERE c.id=? AND c.post_id=? AND c.moderation_status='Visible' AND a.status='Active' AND NOT EXISTS(SELECT 1 FROM public_blocks b WHERE (b.user_id=? AND b.target_id=c.user_id) OR (b.target_id=? AND b.user_id=c.user_id))",(cid,pid,uid,uid)).fetchone()
         if action=='create':
             if not can_comment(p,u): return fail('Comments restricted',403)
-            db().execute('INSERT INTO social_comments(user_id,post_id,body) VALUES(?,?,?)',(u['id'],pid,body.strip()))
-            notify(p['author_id'],u['id'],'comment',pid,body.strip())
-        elif action in ('edit','delete'):
-            if type(cid) is not int or not db().execute('SELECT id FROM social_comments WHERE id=? AND post_id=? AND user_id=?',(cid,pid,u['id'])).fetchone(): return fail('Not found',404)
-            if action=='edit': db().execute('UPDATE social_comments SET body=? WHERE id=? AND user_id=?',(body.strip(),cid,u['id']))
-            else: db().execute('DELETE FROM social_comments WHERE id=? AND user_id=?',(cid,u['id']))
-        else: return fail('Invalid action')
+            parent=d.get('parent_id'); parent_row=target(parent) if parent is not None else None
+            if parent is not None and not parent_row: return fail('Reply unavailable',404)
+            cur=db().execute('INSERT INTO social_comments(user_id,post_id,body,parent_id) VALUES(?,?,?,?)',(uid,pid,body.strip(),parent))
+            cid=cur.lastrowid; recipients={p['author_id']:'comment'}
+            if parent_row: recipients[parent_row['user_id']]='reply'
+            for name in set(re.findall(r'(?<![\w@])@([a-zA-Z0-9._]{3,30})',body)):
+                person=db().execute("SELECT a.id,a.role FROM users a JOIN public_profiles pp ON pp.user_id=a.id WHERE LOWER(pp.username)=? AND a.status='Active'",(name.lower(),)).fetchone()
+                if person and visible(pid,person): recipients.setdefault(person['id'],'mention')
+            for recipient,kind in recipients.items(): notify(recipient,uid,kind,pid,body.strip(),cid)
+        else:
+            c=target(cid)
+            if not c: return fail('Not found',404)
+            if action in ('edit','delete'):
+                if c['user_id']!=uid: return fail('Forbidden',403)
+                if action=='edit': db().execute('UPDATE social_comments SET body=? WHERE id=?',(body.strip(),cid))
+                else: db().execute('DELETE FROM social_comments WHERE id=?',(cid,))
+            elif action=='cheer':
+                enabled=d.get('enabled')
+                if type(enabled) is not bool: return fail('Invalid reaction')
+                if enabled:
+                    cur=db().execute('INSERT IGNORE INTO comment_cheers(comment_id,user_id) VALUES(?,?)',(cid,uid))
+                    if cur.rowcount: notify(c['user_id'],uid,'comment_cheer',pid,'',cid)
+                else: db().execute('DELETE FROM comment_cheers WHERE comment_id=? AND user_id=?',(cid,uid))
+            elif action=='pin':
+                if uid!=p['author_id']: return fail('Forbidden',403)
+                if type(d.get('enabled')) is not bool or c['parent_id'] is not None: return fail('Invalid pin')
+                db().execute('UPDATE social_comments SET pinned=? WHERE id=?',(d['enabled'],cid))
+            else: return fail('Invalid action')
         db().commit(); return jsonify(ok=True)
     @app.post('/api/social/posts/<int:pid>/<action>')
     @auth

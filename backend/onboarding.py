@@ -11,7 +11,7 @@ def install_onboarding(app,db,current,fail):
         profile_complete=all(isinstance(details.get(k),str) and details[k].strip() for k in ('name','owner','phone','type'))
         r=c.execute("SELECT r.id,r.status,r.details,d.reason FROM business_requests r LEFT JOIN verification_decisions d ON d.request_id=r.id WHERE r.user_id=? AND r.kind='verification' ORDER BY r.id DESC LIMIT 1",(uid,)).fetchone()
         welcome=c.execute('SELECT user_id FROM business_welcome WHERE user_id=?',(uid,)).fetchone()
-        s='SUSPENDED' if u['status']!='Active' else 'VERIFIED' if u['verification']=='Approved' else 'REJECTED' if u['verification'] in ('Rejected','Changes requested') else 'PENDING' if r and r['status']=='Pending' else 'INCOMPLETE' if profile_complete else 'NOT_REGISTERED'
+        s='SUSPENDED' if u['status']!='Active' else 'VERIFIED' if u['verification']=='Approved' else 'REJECTED' if u['verification'] in ('Rejected','Changes requested') else 'PENDING' if r and r['status'] in ('Pending','Under review') else 'INCOMPLETE' if profile_complete else 'NOT_REGISTERED'
         slots={x["slot"] for x in c.execute("SELECT slot FROM business_images WHERE user_id=?",(uid,)).fetchall()}
         return dict(state=s,profile_complete=profile_complete,shop=details,application=r,welcome=bool(welcome),id=uid,checks=dict(cover="cover" in slots,identity="private-id" in slots,address=bool(details.get("location")),registration="private-registration" in slots))
     @app.before_request

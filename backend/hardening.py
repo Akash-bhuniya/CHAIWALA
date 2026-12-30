@@ -23,7 +23,7 @@ def install(app, db, Database):
         # Logout only clears the signed session cookie. Keep CSRF checks above,
         # but do not make signing out depend on database availability or write quota.
         if request.path == '/api/logout' and request.method == 'POST': return
-        if request.path.startswith('/api/social/media/'): limit=600; group='media'
+        if (request.path.startswith('/api/social/media/') or (request.path.startswith('/api/diaries/') and request.path.endswith('/media'))): limit=600; group='media'
         elif request.path in ('/api/login','/api/register'): limit=8; group=request.path
         elif request.method not in ('GET','HEAD','OPTIONS'): limit=60; group='write'
         else: limit=180; group='read'
@@ -36,7 +36,10 @@ def install(app, db, Database):
             counter.execute('INSERT INTO rate_windows(k,n,expires) VALUES(?,1,?) ON DUPLICATE KEY UPDATE n=n+1',(key,(window+2)*60))
             n=counter.execute('SELECT n FROM rate_windows WHERE k=?',(key,)).fetchone()['n']; counter.commit()
         finally: counter.close()
-        if n>limit: return jsonify(error='Too many requests'),429,{'Retry-After':str(60-int(time.time())%60)}
+        if n>limit:
+            from admin_security import event
+            event(db,'rate_limited'); db().commit()
+            return jsonify(error='Too many requests'),429,{'Retry-After':str(60-int(time.time())%60)}
     @app.after_request
     def headers(r):
         r.headers['X-Request-ID']=getattr(g,'request_id',uuid.uuid4().hex)
@@ -44,7 +47,7 @@ def install(app, db, Database):
         r.headers['Referrer-Policy']='no-referrer'; r.headers['Permissions-Policy']='camera=(), microphone=(), geolocation=()'
         r.headers['Content-Security-Policy']="default-src 'none'; frame-ancestors 'none'; sandbox"
         if request.path.startswith('/api/'): r.headers['Cache-Control']='private, no-store'
-        if request.path.startswith('/api/social/media/'): r.headers['Cross-Origin-Resource-Policy']='same-origin'
+        if (request.path.startswith('/api/social/media/') or (request.path.startswith('/api/diaries/') and request.path.endswith('/media'))): r.headers['Cross-Origin-Resource-Policy']='same-origin'
         if app.config['SESSION_COOKIE_SECURE']: r.headers['Strict-Transport-Security']='max-age=31536000'
         return r
     @app.errorhandler(Exception)
